@@ -1,14 +1,14 @@
-// unzipmac : un unzip minimal qui décode correctement les noms de fichiers.
+// unzipmac: a minimal unzip that decodes file names correctly.
 //
-// Beaucoup d'archives (Google Drive, Windows, WhatsApp…) stockent des noms en
-// UTF-8 sans positionner le drapeau « UTF-8 » (bit 11), ou mettent le vrai nom
-// dans le champ extra « Info-ZIP Unicode Path » (0x7075). Le unzip de macOS
-// interprète alors les octets en CP437 et produit des noms illisibles.
+// Many archives (Google Drive, Windows, WhatsApp…) store UTF-8 names without
+// setting the "UTF-8" flag (bit 11), or put the real name in the
+// "Info-ZIP Unicode Path" extra field (0x7075). The macOS unzip then reads the
+// bytes as CP437 and produces garbled names.
 //
-// Ordre de résolution du nom :
-//  1. champ extra 0x7075, si son CRC correspond au nom brut ;
-//  2. nom brut, s'il s'agit d'UTF-8 valide ;
-//  3. décodage CP437 (comportement historique des archives DOS).
+// Name resolution order:
+//  1. the 0x7075 extra field, if its CRC matches the raw name;
+//  2. the raw name, if it is valid UTF-8;
+//  3. CP437 decoding (legacy behaviour of DOS archives).
 package main
 
 import (
@@ -38,16 +38,16 @@ type options struct {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `Usage : unzipmac [-l|-t] [-o|-n] [-q] [-j] archive.zip [motifs…] [-d dossier]
+	fmt.Fprint(os.Stderr, `Usage: unzipmac [-l|-t] [-o|-n] [-q] [-j] archive.zip [patterns…] [-d dir]
 
-  -l          liste le contenu
-  -t          vérifie l'intégrité (CRC) sans extraire
-  -d dossier  extrait dans ce dossier (défaut : dossier courant)
-  -o          écrase les fichiers existants sans demander
-  -n          n'écrase jamais les fichiers existants
-  -j          ignore l'arborescence (tout dans le même dossier)
-  -q          silencieux
-  motifs      ne traite que les entrées correspondantes (glob, ex. '*.jpg')
+  -l          list contents
+  -t          test integrity (CRC) without extracting
+  -d dir      extract into dir (default: current directory)
+  -o          overwrite existing files without prompting
+  -n          never overwrite existing files
+  -j          junk paths (extract everything into one directory)
+  -q          quiet
+  patterns    only process matching entries (glob, e.g. '*.jpg')
 `)
 	os.Exit(2)
 }
@@ -82,7 +82,7 @@ func parseArgs(args []string) options {
 				case 'h':
 					usage()
 				default:
-					fmt.Fprintf(os.Stderr, "option inconnue : -%c\n", c)
+					fmt.Fprintf(os.Stderr, "unknown option: -%c\n", c)
 					usage()
 				}
 			}
@@ -100,7 +100,7 @@ func parseArgs(args []string) options {
 	return o
 }
 
-// cp437 : correspondance des octets 0x80–0xFF.
+// cp437 maps bytes 0x80–0xFF.
 var cp437 = []rune("ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ")
 
 func decodeCP437(b []byte) string {
@@ -115,7 +115,7 @@ func decodeCP437(b []byte) string {
 	return sb.String()
 }
 
-// unicodePathExtra cherche le champ 0x7075 et renvoie le nom UTF-8 qu'il contient.
+// unicodePathExtra looks for the 0x7075 field and returns the UTF-8 name it holds.
 func unicodePathExtra(extra []byte, rawName string) (string, bool) {
 	for len(extra) >= 4 {
 		id := binary.LittleEndian.Uint16(extra[0:2])
@@ -130,7 +130,7 @@ func unicodePathExtra(extra []byte, rawName string) (string, bool) {
 		}
 		crc := binary.LittleEndian.Uint32(data[1:5])
 		if crc != crc32.ChecksumIEEE([]byte(rawName)) {
-			continue // nom modifié depuis : le champ n'est plus fiable
+			continue // name changed since: the field is stale
 		}
 		if name := data[5:]; utf8.Valid(name) {
 			return string(name), true
@@ -149,7 +149,7 @@ func entryName(f *zip.File) string {
 	return decodeCP437([]byte(f.Name))
 }
 
-// modTime : une date MS-DOS seule est une heure locale, que Go marque UTC.
+// modTime: a bare MS-DOS timestamp is local time, which Go labels as UTC.
 func modTime(f *zip.File) time.Time {
 	t := f.Modified
 	if t.Location() == time.UTC {
@@ -173,7 +173,7 @@ func matches(name string, patterns []string) bool {
 	return false
 }
 
-// safePath construit le chemin de destination en refusant toute sortie du dossier.
+// safePath builds the destination path, refusing anything that escapes it.
 func safePath(dest, name string, junk bool) (string, error) {
 	name = strings.ReplaceAll(name, "\\", "/")
 	if junk {
@@ -181,10 +181,10 @@ func safePath(dest, name string, junk bool) (string, error) {
 	}
 	clean := path.Clean("/" + name)[1:]
 	if clean == "" || clean == "." {
-		return "", fmt.Errorf("nom vide")
+		return "", fmt.Errorf("empty name")
 	}
 	if strings.HasPrefix(name, "/") || strings.Contains("/"+name+"/", "/../") {
-		return "", fmt.Errorf("chemin dangereux : %q", name)
+		return "", fmt.Errorf("unsafe path: %q", name)
 	}
 	return filepath.Join(dest, filepath.FromSlash(clean)), nil
 }
@@ -194,7 +194,7 @@ func main() {
 
 	r, err := zip.OpenReader(o.archive)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "unzipmac : %v\n", err)
+		fmt.Fprintf(os.Stderr, "unzipmac: %v\n", err)
 		os.Exit(1)
 	}
 	defer r.Close()
@@ -210,8 +210,8 @@ func main() {
 }
 
 func list(r *zip.ReadCloser, o options) int {
-	fmt.Printf("Archive :  %s\n", o.archive)
-	fmt.Println("   Taille        Date  Heure  Nom")
+	fmt.Printf("Archive:  %s\n", o.archive)
+	fmt.Println("   Length        Date  Time   Name")
 	fmt.Println("---------  ---------- -----  ----")
 	var total uint64
 	n := 0
@@ -225,7 +225,7 @@ func list(r *zip.ReadCloser, o options) int {
 		n++
 	}
 	fmt.Println("---------                     -------")
-	fmt.Printf("%9d                     %d fichier(s)\n", total, n)
+	fmt.Printf("%9d                     %d file(s)\n", total, n)
 	return 0
 }
 
@@ -238,21 +238,21 @@ func test(r *zip.ReadCloser, o options) int {
 		}
 		rc, err := f.Open()
 		if err == nil {
-			_, err = io.Copy(io.Discard, rc) // le lecteur vérifie le CRC en fin de flux
+			_, err = io.Copy(io.Discard, rc) // the reader checks the CRC at EOF
 			rc.Close()
 		}
 		if err != nil {
-			fmt.Printf("    test : %s  ERREUR (%v)\n", name, err)
+			fmt.Printf("    testing: %s  ERROR (%v)\n", name, err)
 			bad++
 		} else if !o.quiet {
-			fmt.Printf("    test : %s  OK\n", name)
+			fmt.Printf("    testing: %s  OK\n", name)
 		}
 	}
 	if bad == 0 {
-		fmt.Printf("Aucune erreur détectée dans %s.\n", o.archive)
+		fmt.Printf("No errors detected in %s.\n", o.archive)
 		return 0
 	}
-	fmt.Printf("%d erreur(s) dans %s.\n", bad, o.archive)
+	fmt.Printf("%d error(s) in %s.\n", bad, o.archive)
 	return 1
 }
 
@@ -262,7 +262,7 @@ func extract(r *zip.ReadCloser, o options) int {
 		dest = "."
 	}
 	if !o.quiet {
-		fmt.Printf("Archive :  %s\n", o.archive)
+		fmt.Printf("Archive:  %s\n", o.archive)
 	}
 	errs := 0
 	type dirTime struct {
@@ -282,19 +282,19 @@ func extract(r *zip.ReadCloser, o options) int {
 		}
 		target, err := safePath(dest, name, o.junk)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ignoré : %v\n", err)
+			fmt.Fprintf(os.Stderr, "skipped: %v\n", err)
 			errs++
 			continue
 		}
 
 		if isDir {
 			if err := os.MkdirAll(target, 0o755); err != nil {
-				fmt.Fprintf(os.Stderr, "erreur : %v\n", err)
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
 				errs++
 				continue
 			}
 			if !o.quiet {
-				fmt.Printf("   création : %s/\n", target)
+				fmt.Printf("   creating: %s/\n", target)
 			}
 			dirs = append(dirs, dirTime{target, modTime(f)})
 			continue
@@ -318,21 +318,21 @@ func extract(r *zip.ReadCloser, o options) int {
 		}
 
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			fmt.Fprintf(os.Stderr, "erreur : %v\n", err)
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			errs++
 			continue
 		}
 		if err := writeEntry(f, target); err != nil {
-			fmt.Fprintf(os.Stderr, "erreur : %s : %v\n", name, err)
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", name, err)
 			errs++
 			continue
 		}
 		if !o.quiet {
-			fmt.Printf("  extraction : %s\n", target)
+			fmt.Printf("  inflating: %s\n", target)
 		}
 	}
 
-	// Les dates des dossiers en dernier : écrire dedans les modifie.
+	// Directory times last: writing into a directory changes them.
 	for i := len(dirs) - 1; i >= 0; i-- {
 		os.Chtimes(dirs[i].path, dirs[i].t, dirs[i].t)
 	}
@@ -343,7 +343,7 @@ func extract(r *zip.ReadCloser, o options) int {
 }
 
 func ask(target string) byte {
-	fmt.Printf("remplacer %s ? [o]ui, [n]on, [A]ll (tout), [N]one (aucun) : ", target)
+	fmt.Printf("replace %s? [y]es, [n]o, [A]ll, [N]one: ", target)
 	var s string
 	fmt.Scanln(&s)
 	switch {
@@ -351,8 +351,8 @@ func ask(target string) byte {
 		return 'A'
 	case s == "N":
 		return 'N'
-	case strings.HasPrefix(strings.ToLower(s), "o"), strings.HasPrefix(strings.ToLower(s), "y"):
-		return 'o'
+	case strings.HasPrefix(strings.ToLower(s), "y"):
+		return 'y'
 	default:
 		return 'n'
 	}
@@ -377,7 +377,7 @@ func writeEntry(f *zip.File, target string) error {
 
 	perm := mode.Perm()
 	if perm == 0 {
-		perm = 0o644 // archives DOS/Windows : pas de droits Unix
+		perm = 0o644 // DOS/Windows archives: no Unix permissions
 	}
 	os.Remove(target)
 	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
